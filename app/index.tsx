@@ -9,6 +9,8 @@ import {
   TextInput,
   View,
 } from "react-native";
+import * as Print from "expo-print";
+import * as Sharing from "expo-sharing";
 
 import { calcularDiagonalTresPalitos } from "../src/domain/calculos";
 import { Madeira } from "../src/domain/madeira";
@@ -18,8 +20,19 @@ import "./global.css";
 
 const H_PALITO_MM = 1.94;
 const B_PALITO_MM = 8.58;
+const REFERENCIAS_FIXAS = {
+  classeResistencia: "C35",
+  f_c0k: 25,
+  E_m: 13000,
+  kmod1: 1.1,
+  kmod2: 0.9,
+  gamma_m: 1.0,
+  beta_c: 0.1,
+  limiteRatio: 1.0,
+};
 
 export default function App() {
+  const [identificacaoSecao, setIdentificacaoSecao] = useState("");
   const [nPalitos, setNPalitos] = useState("");
   const [comprimentoCm, setComprimentoCm] = useState("");
   const [cargaKgf, setCargaKgf] = useState("");
@@ -73,12 +86,12 @@ export default function App() {
 
     // 1️⃣ cria o material (como na documentação)
     const madeira = new Madeira({
-      classeResistencia: "C35",
-      f_c0k: 25,
-      E_m: 13000,
-      kmod1: 1.1,
-      kmod2: 0.9,
-      gamma_m: 1.0,
+      classeResistencia: REFERENCIAS_FIXAS.classeResistencia,
+      f_c0k: REFERENCIAS_FIXAS.f_c0k,
+      E_m: REFERENCIAS_FIXAS.E_m,
+      kmod1: REFERENCIAS_FIXAS.kmod1,
+      kmod2: REFERENCIAS_FIXAS.kmod2,
+      gamma_m: REFERENCIAS_FIXAS.gamma_m,
     });
 
     // 2️⃣ parâmetros geométricos e de esforço conforme o script da doc
@@ -95,11 +108,89 @@ export default function App() {
       h_palito: H_PALITO_MM,
       n_palitos,
       L: L_mm,
-      beta_c: 0.1,
+      beta_c: REFERENCIAS_FIXAS.beta_c,
     });
 
     setResultado(res);
     setMostrarResultado(true);
+  }
+
+  async function gerarPdfResultados() {
+    if (!resultado) return;
+
+    const resistenciaEfetiva = resultado.verificacaoCompleta
+      ? Math.min(
+          resultado.verificacaoCompleta.resistencia_efetiva_x,
+          resultado.verificacaoCompleta.resistencia_efetiva_y,
+        )
+      : resultado.resistencia;
+
+    const html = `
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <style>
+            body { font-family: Arial, sans-serif; color: #18181b; padding: 24px; }
+            h1 { color: #047857; font-size: 22px; margin-bottom: 6px; }
+            h2 { color: #3f3f46; font-size: 15px; margin-top: 18px; margin-bottom: 8px; }
+            p { margin: 5px 0; font-size: 12px; }
+            .ok { color: #047857; font-weight: bold; }
+            .nok { color: #b91c1c; font-weight: bold; }
+          </style>
+        </head>
+        <body>
+          <h1>Relatorio de Dimensionamento - Diagonal de Palitos</h1>
+          <p><strong>Status:</strong> <span class="${resultado.atende ? "ok" : "nok"}">${
+            resultado.atende ? "Atende ao ELU" : "Nao atende ao ELU"
+          }</span></p>
+
+          <h2>Entradas</h2>
+          <p>Nome da secao / identificacao da secao: ${identificacaoSecao || "-"}</p>
+          <p>Numero de palitos: ${nPalitos}</p>
+          <p>Comprimento da barra: ${comprimentoCm} cm</p>
+          <p>Carga de compressao: ${cargaKgf} kgf</p>
+
+          <h2>Resultados</h2>
+          <p>Tensao de calculo (sigma_d): ${resultado.tensao.toFixed(2)} MPa</p>
+          <p>Resistencia efetiva: ${resistenciaEfetiva.toFixed(2)} MPa</p>
+          ${
+            resultado.verificacaoCompleta
+              ? `
+                <p>Esbeltez: lambda_x = ${resultado.verificacaoCompleta.esbeltez_x.toFixed(2)} | lambda_y = ${resultado.verificacaoCompleta.esbeltez_y.toFixed(2)}</p>
+                <p>Fatores de reducao: kc_x = ${resultado.verificacaoCompleta.kc_x.toFixed(2)} | kc_y = ${resultado.verificacaoCompleta.kc_y.toFixed(2)}</p>
+                <p>Relacao em x (<= ${REFERENCIAS_FIXAS.limiteRatio.toFixed(1)}): ${resultado.verificacaoCompleta.ratio_x.toFixed(2)}</p>
+                <p>Relacao em y (<= ${REFERENCIAS_FIXAS.limiteRatio.toFixed(1)}): ${resultado.verificacaoCompleta.ratio_y.toFixed(2)}</p>
+              `
+              : ""
+          }
+
+          <h2>Valores de referencia fixos (nao editaveis)</h2>
+          <p>Classe da madeira: ${REFERENCIAS_FIXAS.classeResistencia}</p>
+          <p>f_c0k: ${REFERENCIAS_FIXAS.f_c0k.toFixed(2)} MPa</p>
+          <p>E_m: ${REFERENCIAS_FIXAS.E_m.toFixed(2)} MPa</p>
+          <p>kmod1: ${REFERENCIAS_FIXAS.kmod1.toFixed(2)}</p>
+          <p>kmod2: ${REFERENCIAS_FIXAS.kmod2.toFixed(2)}</p>
+          <p>gamma_m: ${REFERENCIAS_FIXAS.gamma_m.toFixed(2)}</p>
+          <p>beta_c: ${REFERENCIAS_FIXAS.beta_c.toFixed(2)}</p>
+          <p>Criterio de verificacao: ratio <= ${REFERENCIAS_FIXAS.limiteRatio.toFixed(1)}</p>
+        </body>
+      </html>
+    `;
+
+    try {
+      const { uri } = await Print.printToFileAsync({ html });
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(uri, {
+          mimeType: "application/pdf",
+          dialogTitle: "Compartilhar resultados",
+          UTI: "com.adobe.pdf",
+        });
+      } else {
+        setErro("PDF gerado, mas o compartilhamento nao esta disponivel neste dispositivo.");
+      }
+    } catch {
+      setErro("Nao foi possivel gerar o PDF dos resultados.");
+    }
   }
 
   // Para exibir os mesmos dados da seção que o script,
@@ -141,6 +232,24 @@ export default function App() {
 
             {/* Inputs */}
             <View className="gap-4">
+              {/* Nome da seção / identificação da seção */}
+              <View>
+                <Text className="text-xs font-medium text-zinc-500 mb-1">
+                  Nome da seção / Identificação da seção
+                </Text>
+                <TextInput
+                  value={identificacaoSecao}
+                  onChangeText={setIdentificacaoSecao}
+                  placeholder="Ex: a1, b1, zN"
+                  placeholderTextColor="#a1a1aa"
+                  autoCapitalize="none"
+                  className="border border-zinc-300 rounded-2xl px-4 py-3 bg-zinc-50 text-zinc-900"
+                />
+                <Text className="text-[11px] text-zinc-400 mt-1">
+                  Identificação da seção no seu modelo estrutural.
+                </Text>
+              </View>
+
               {/* Número de palitos */}
               <View>
                 <Text className="text-xs font-medium text-zinc-500 mb-1">
@@ -213,6 +322,21 @@ export default function App() {
                 Calcular estabilidade
               </Text>
             </Pressable>
+
+            <View className="mt-4 rounded-2xl border border-zinc-200 bg-zinc-50 px-3.5 py-3">
+              <Text className="text-xs font-semibold text-zinc-600 mb-1">
+                Valores de referencia fixos (nao editaveis)
+              </Text>
+              <Text className="text-zinc-700 text-sm">
+                Madeira {REFERENCIAS_FIXAS.classeResistencia}: f_c0k = {REFERENCIAS_FIXAS.f_c0k.toFixed(2)} MPa, E_m = {REFERENCIAS_FIXAS.E_m.toFixed(2)} MPa
+              </Text>
+              <Text className="text-zinc-700 text-sm">
+                kmod1 = {REFERENCIAS_FIXAS.kmod1.toFixed(2)}, kmod2 = {REFERENCIAS_FIXAS.kmod2.toFixed(2)}, gamma_m = {REFERENCIAS_FIXAS.gamma_m.toFixed(2)}, beta_c = {REFERENCIAS_FIXAS.beta_c.toFixed(2)}
+              </Text>
+              <Text className="text-zinc-700 text-sm">
+                Criterio de verificacao: ratio em x/y {"<="} {REFERENCIAS_FIXAS.limiteRatio.toFixed(1)}
+              </Text>
+            </View>
           </View>
         </View>
       </ScrollView>
@@ -245,6 +369,12 @@ export default function App() {
               >
                 {/* Badge de status + resumo rápido */}
                 <View className="space-y-3">
+                  <Text className="text-sm text-zinc-600">
+                    Seção:{" "}
+                    <Text className="font-semibold">
+                      {identificacaoSecao || "-"}
+                    </Text>
+                  </Text>
                   <View className="flex-row items-center justify-between">
                     <View
                       className={`px-3 py-1 rounded-full ${
@@ -413,6 +543,15 @@ export default function App() {
                     </Text>
                   </View>
                 )}
+
+                <Pressable
+                  onPress={gerarPdfResultados}
+                  className="mt-1 bg-sky-600 py-3.5 rounded-2xl items-center active:opacity-80"
+                >
+                  <Text className="text-white font-semibold text-base">
+                    Gerar PDF para envio
+                  </Text>
+                </Pressable>
               </ScrollView>
             )}
           </View>
