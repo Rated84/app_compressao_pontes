@@ -1,3 +1,5 @@
+import * as Print from "expo-print";
+import * as Sharing from "expo-sharing";
 import { useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -9,13 +11,10 @@ import {
   TextInput,
   View,
 } from "react-native";
-import * as Print from "expo-print";
-import * as Sharing from "expo-sharing";
 
 import { calcularDiagonalTresPalitos } from "../src/domain/calculos";
 import { Madeira } from "../src/domain/madeira";
 import { SecaoRetangularComposta } from "../src/domain/secao";
-
 import "./global.css";
 
 const H_PALITO_MM = 1.94;
