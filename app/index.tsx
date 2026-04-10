@@ -1,7 +1,12 @@
+import { Asset } from "expo-asset";
+import * as FileSystem from "expo-file-system/legacy";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { useState } from "react";
 import {
+  ActivityIndicator,
+  ImageBackground,
+  InteractionManager,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -30,6 +35,45 @@ const REFERENCIAS_FIXAS = {
   limiteRatio: 1.0,
 };
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+function pdfErrorMessage(e: unknown): string {
+  if (e instanceof Error && e.message) return e.message;
+  return String(e);
+}
+
+const APP_ICON_MODULE = require("../assets/images/3.png");
+
+/** Bloco com ícone do app + título para o cabeçalho do PDF (imagem em base64). */
+async function getPdfBrandingBlockHtml(): Promise<string> {
+  let dataUri = "";
+  try {
+    const asset = Asset.fromModule(APP_ICON_MODULE);
+    await asset.downloadAsync();
+    const uri = asset.localUri ?? asset.uri;
+    if (uri) {
+      const b64 = await FileSystem.readAsStringAsync(uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      dataUri = `data:image/png;base64,${b64}`;
+    }
+  } catch {
+    /* PDF segue só com o texto */
+  }
+  const img =
+    dataUri !== ""
+      ? `<img src="${dataUri}" width="44" height="44" alt="" />`
+      : "";
+  return `<div class="pdf-branding">${img}<span class="pdf-branding-text">Competição de Pontes com Palitos de Picolé</span></div>`;
+}
+
 export default function App() {
   const [identificacaoSecao, setIdentificacaoSecao] = useState("");
   const [nPalitos, setNPalitos] = useState("");
@@ -37,6 +81,7 @@ export default function App() {
   const [cargaKgf, setCargaKgf] = useState("");
   const [erro, setErro] = useState<string | null>(null);
   const [mostrarResultado, setMostrarResultado] = useState(false);
+  const [gerandoPdf, setGerandoPdf] = useState(false);
 
   const [resultado, setResultado] = useState<{
     resistencia: number;
@@ -115,7 +160,17 @@ export default function App() {
   }
 
   async function gerarPdfResultados() {
-    if (!resultado) return;
+    if (!resultado || gerandoPdf) return;
+
+    setErro(null);
+    setGerandoPdf(true);
+
+    // No Android, iniciar share/print com Modal aberto frequentemente falha (parece que "não fez nada").
+    // Fechamos primeiro e aguardamos as animações antes de continuar.
+    if (Platform.OS === "android") {
+      setMostrarResultado(false);
+      await new Promise<void>((resolve) => setTimeout(resolve, 350));
+    }
 
     const resistenciaEfetiva = resultado.verificacaoCompleta
       ? Math.min(
@@ -124,12 +179,22 @@ export default function App() {
         )
       : resultado.resistencia;
 
+    const secId = escapeHtml(identificacaoSecao.trim() || "-");
+    const nPalStr = escapeHtml(nPalitos);
+    const LcmStr = escapeHtml(comprimentoCm);
+    const cargaStr = escapeHtml(cargaKgf);
+
+    const pdfBranding = await getPdfBrandingBlockHtml();
+
     const html = `
       <html>
         <head>
           <meta charset="utf-8" />
           <style>
             body { font-family: Arial, sans-serif; color: #18181b; padding: 24px; }
+            .pdf-branding { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid #e4e4e7; flex-wrap: wrap; }
+            .pdf-branding img { display: block; border-radius: 10px; flex-shrink: 0; }
+            .pdf-branding-text { font-size: 15px; font-weight: 600; color: #047857; line-height: 1.35; max-width: 100%; }
             h1 { color: #047857; font-size: 22px; margin-bottom: 6px; }
             h2 { color: #3f3f46; font-size: 15px; margin-top: 18px; margin-bottom: 8px; }
             p { margin: 5px 0; font-size: 12px; }
@@ -138,16 +203,17 @@ export default function App() {
           </style>
         </head>
         <body>
+          ${pdfBranding}
           <h1>Relatorio de Dimensionamento - Diagonal de Palitos</h1>
           <p><strong>Status:</strong> <span class="${resultado.atende ? "ok" : "nok"}">${
             resultado.atende ? "Atende ao ELU" : "Nao atende ao ELU"
           }</span></p>
 
           <h2>Entradas</h2>
-          <p>Nome da secao / identificacao da secao: ${identificacaoSecao || "-"}</p>
-          <p>Numero de palitos: ${nPalitos}</p>
-          <p>Comprimento da barra: ${comprimentoCm} cm</p>
-          <p>Carga de compressao: ${cargaKgf} kgf</p>
+          <p>Nome da secao / identificacao da secao: ${secId}</p>
+          <p>Numero de palitos: ${nPalStr}</p>
+          <p>Comprimento da barra: ${LcmStr} cm</p>
+          <p>Carga de compressao: ${cargaStr} kgf</p>
 
           <h2>Resultados</h2>
           <p>Tensao de calculo (sigma_d): ${resultado.tensao.toFixed(2)} MPa</p>
@@ -177,18 +243,147 @@ export default function App() {
     `;
 
     try {
-      const { uri } = await Print.printToFileAsync({ html });
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(uri, {
-          mimeType: "application/pdf",
-          dialogTitle: "Compartilhar resultados",
-          UTI: "com.adobe.pdf",
-        });
-      } else {
-        setErro("PDF gerado, mas o compartilhamento nao esta disponivel neste dispositivo.");
+      const { uri } = await Print.printToFileAsync({
+        html,
+        // Android-only; mantém renderização consistente.
+        textZoom: 100,
+      });
+
+      const sharingOk = await Sharing.isAvailableAsync();
+      if (!sharingOk) {
+        // Fallback: abre o diálogo nativo de impressão (permite salvar como PDF em muitos Androids).
+        await Print.printAsync({ uri });
+        return;
       }
-    } catch {
-      setErro("Nao foi possivel gerar o PDF dos resultados.");
+
+      // No Android, abrir o sheet de compartilhamento dentro do Modal costuma falhar;
+      // adiamos até depois das animações de layout.
+      await new Promise<void>((resolve) => {
+        InteractionManager.runAfterInteractions(() => {
+          const delayMs = Platform.OS === "android" ? 400 : 0;
+          setTimeout(resolve, delayMs);
+        });
+      });
+
+      try {
+        await Sharing.shareAsync(
+          uri,
+          Platform.OS === "ios"
+            ? {
+                mimeType: "application/pdf",
+                dialogTitle: "Compartilhar resultados",
+                UTI: "com.adobe.pdf",
+              }
+            : {
+                mimeType: "application/pdf",
+                dialogTitle: "Compartilhar resultados",
+              },
+        );
+      } catch (shareErr) {
+        // Último fallback: se o compartilhamento falhar, tenta abrir o diálogo nativo de impressão.
+        try {
+          await Print.printAsync({ uri });
+        } catch {
+          throw shareErr;
+        }
+      }
+    } catch (e) {
+      setErro(`Não foi possível gerar ou compartilhar o PDF: ${pdfErrorMessage(e)}`);
+      // Se tivemos erro e fechamos o modal no Android, reabre para o usuário ver a mensagem.
+      if (Platform.OS === "android") setMostrarResultado(true);
+    } finally {
+      setGerandoPdf(false);
+    }
+  }
+
+  async function salvarOuImprimirPdfResultados() {
+    if (!resultado || gerandoPdf) return;
+
+    setErro(null);
+    setGerandoPdf(true);
+
+    // No Android, iniciar print com Modal aberto frequentemente falha.
+    setMostrarResultado(false);
+    await new Promise<void>((resolve) => setTimeout(resolve, 350));
+
+    const resistenciaEfetiva = resultado.verificacaoCompleta
+      ? Math.min(
+          resultado.verificacaoCompleta.resistencia_efetiva_x,
+          resultado.verificacaoCompleta.resistencia_efetiva_y,
+        )
+      : resultado.resistencia;
+
+    const secId = escapeHtml(identificacaoSecao.trim() || "-");
+    const nPalStr = escapeHtml(nPalitos);
+    const LcmStr = escapeHtml(comprimentoCm);
+    const cargaStr = escapeHtml(cargaKgf);
+
+    const pdfBranding = await getPdfBrandingBlockHtml();
+
+    const html = `
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <style>
+            body { font-family: Arial, sans-serif; color: #18181b; padding: 24px; }
+            .pdf-branding { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid #e4e4e7; flex-wrap: wrap; }
+            .pdf-branding img { display: block; border-radius: 10px; flex-shrink: 0; }
+            .pdf-branding-text { font-size: 15px; font-weight: 600; color: #047857; line-height: 1.35; max-width: 100%; }
+            h1 { color: #047857; font-size: 22px; margin-bottom: 6px; }
+            h2 { color: #3f3f46; font-size: 15px; margin-top: 18px; margin-bottom: 8px; }
+            p { margin: 5px 0; font-size: 12px; }
+            .ok { color: #047857; font-weight: bold; }
+            .nok { color: #b91c1c; font-weight: bold; }
+          </style>
+        </head>
+        <body>
+          ${pdfBranding}
+          <h1>Relatorio de Dimensionamento - Diagonal de Palitos</h1>
+          <p><strong>Status:</strong> <span class="${resultado.atende ? "ok" : "nok"}">${
+            resultado.atende ? "Atende ao ELU" : "Nao atende ao ELU"
+          }</span></p>
+
+          <h2>Entradas</h2>
+          <p>Nome da secao / identificacao da secao: ${secId}</p>
+          <p>Numero de palitos: ${nPalStr}</p>
+          <p>Comprimento da barra: ${LcmStr} cm</p>
+          <p>Carga de compressao: ${cargaStr} kgf</p>
+
+          <h2>Resultados</h2>
+          <p>Tensao de calculo (sigma_d): ${resultado.tensao.toFixed(2)} MPa</p>
+          <p>Resistencia efetiva: ${resistenciaEfetiva.toFixed(2)} MPa</p>
+          ${
+            resultado.verificacaoCompleta
+              ? `
+                <p>Esbeltez: lambda_x = ${resultado.verificacaoCompleta.esbeltez_x.toFixed(2)} | lambda_y = ${resultado.verificacaoCompleta.esbeltez_y.toFixed(2)}</p>
+                <p>Fatores de reducao: kc_x = ${resultado.verificacaoCompleta.kc_x.toFixed(2)} | kc_y = ${resultado.verificacaoCompleta.kc_y.toFixed(2)}</p>
+                <p>Relacao em x (<= ${REFERENCIAS_FIXAS.limiteRatio.toFixed(1)}): ${resultado.verificacaoCompleta.ratio_x.toFixed(2)}</p>
+                <p>Relacao em y (<= ${REFERENCIAS_FIXAS.limiteRatio.toFixed(1)}): ${resultado.verificacaoCompleta.ratio_y.toFixed(2)}</p>
+              `
+              : ""
+          }
+
+          <h2>Valores de referencia fixos (nao editaveis)</h2>
+          <p>Classe da madeira: ${REFERENCIAS_FIXAS.classeResistencia}</p>
+          <p>f_c0k: ${REFERENCIAS_FIXAS.f_c0k.toFixed(2)} MPa</p>
+          <p>E_m: ${REFERENCIAS_FIXAS.E_m.toFixed(2)} MPa</p>
+          <p>kmod1: ${REFERENCIAS_FIXAS.kmod1.toFixed(2)}</p>
+          <p>kmod2: ${REFERENCIAS_FIXAS.kmod2.toFixed(2)}</p>
+          <p>gamma_m: ${REFERENCIAS_FIXAS.gamma_m.toFixed(2)}</p>
+          <p>beta_c: ${REFERENCIAS_FIXAS.beta_c.toFixed(2)}</p>
+          <p>Criterio de verificacao: ratio <= ${REFERENCIAS_FIXAS.limiteRatio.toFixed(1)}</p>
+        </body>
+      </html>
+    `;
+
+    try {
+      const { uri } = await Print.printToFileAsync({ html, textZoom: 100 });
+      await Print.printAsync({ uri });
+    } catch (e) {
+      setErro(`Não foi possível gerar ou salvar o PDF: ${pdfErrorMessage(e)}`);
+      setMostrarResultado(true);
+    } finally {
+      setGerandoPdf(false);
     }
   }
 
@@ -205,15 +400,20 @@ export default function App() {
 
   return (
     <KeyboardAvoidingView
-      className="flex-1 bg-zinc-100"
+      className="flex-1"
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
-      <ScrollView
-        className="flex-1"
-        contentContainerClassName="px-4 py-6 pb-10"
-        keyboardShouldPersistTaps="handled"
+      <ImageBackground
+        source={require("../assets/images/bg.png")}
+        resizeMode="cover"
+        style={{ flex: 1 }}
       >
-        <View className="w-full max-w-xl self-center">
+        <ScrollView
+          className="flex-1"
+          contentContainerClassName="grow px-4 py-6 pb-10"
+          keyboardShouldPersistTaps="handled"
+        >
+        <View className="w-full max-w-xl self-center mt-5">
           <View className="bg-white rounded-3xl px-5 py-6 shadow-sm border border-zinc-100">
             {/* Cabeçalho */}
             <View className="mb-5">
@@ -338,7 +538,14 @@ export default function App() {
             </View>
           </View>
         </View>
-      </ScrollView>
+        <View className="bg-gray-500/30 w-[230px] self-center items-center p-1">
+          <Text>Desenvolvido por:</Text>
+          <Text>Dr. prof. Matheus Fernandes</Text>
+          <Text>Zirlangio Filho</Text>
+          <Text>Thiago Geovane</Text>
+        </View>
+        </ScrollView>
+      </ImageBackground>
 
       {/* Modal de resultados */}
       <Modal
@@ -543,14 +750,60 @@ export default function App() {
                   </View>
                 )}
 
-                <Pressable
-                  onPress={gerarPdfResultados}
-                  className="mt-1 bg-sky-600 py-3.5 rounded-2xl items-center active:opacity-80"
-                >
-                  <Text className="text-white font-semibold text-base">
-                    Gerar PDF para envio
+                {erro ? (
+                  <Text className="text-red-600 text-xs bg-red-50 px-3 py-2 rounded-2xl">
+                    {erro}
                   </Text>
-                </Pressable>
+                ) : null}
+
+                {Platform.OS === "android" ? (
+                  <View className="gap-2">
+                    <Pressable
+                      onPress={salvarOuImprimirPdfResultados}
+                      disabled={gerandoPdf}
+                      className={`bg-emerald-600 py-3.5 rounded-2xl items-center flex-row justify-center gap-2 ${
+                        gerandoPdf ? "opacity-60" : "active:opacity-80"
+                      }`}
+                    >
+                      {gerandoPdf ? (
+                        <ActivityIndicator color="#ffffff" />
+                      ) : null}
+                      <Text className="text-white font-semibold text-base">
+                        {gerandoPdf ? "Gerando PDF…" : "Salvar/Imprimir PDF"}
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={gerarPdfResultados}
+                      disabled={gerandoPdf}
+                      className={`bg-sky-600 py-3.5 rounded-2xl items-center flex-row justify-center gap-2 ${
+                        gerandoPdf ? "opacity-60" : "active:opacity-80"
+                      }`}
+                    >
+                      {gerandoPdf ? (
+                        <ActivityIndicator color="#ffffff" />
+                      ) : null}
+                      <Text className="text-white font-semibold text-base">
+                        {gerandoPdf ? "Gerando PDF…" : "Compartilhar PDF"}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    onPress={gerarPdfResultados}
+                    disabled={gerandoPdf}
+                    className={`mt-1 bg-sky-600 py-3.5 rounded-2xl items-center flex-row justify-center gap-2 ${
+                      gerandoPdf ? "opacity-60" : "active:opacity-80"
+                    }`}
+                  >
+                    {gerandoPdf ? (
+                      <ActivityIndicator color="#ffffff" />
+                    ) : null}
+                    <Text className="text-white font-semibold text-base">
+                      {gerandoPdf ? "Gerando PDF…" : "Gerar PDF para envio"}
+                    </Text>
+                  </Pressable>
+                )}
               </ScrollView>
             )}
           </View>

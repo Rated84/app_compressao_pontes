@@ -58,8 +58,9 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "3dac7c99-89d9-451d-8054-9c10663bdc90"
+        "projectId": "db8d1ac9-7e56-42ef-aad7-0daa0d07dd7e"
       }
-    }
+    },
+    "owner": "thiagorated"
   }
 }
