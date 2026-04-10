@@ -1,5 +1,6 @@
 import { Asset } from "expo-asset";
 import * as FileSystem from "expo-file-system/legacy";
+import { Image } from 'expo-image';
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { useState } from "react";
@@ -17,6 +18,7 @@ import {
   View,
 } from "react-native";
 
+import LogoPontes from '../assets/images/3.png';
 import { calcularDiagonalTresPalitos } from "../src/domain/calculos";
 import { Madeira } from "../src/domain/madeira";
 import { SecaoRetangularComposta } from "../src/domain/secao";
@@ -428,12 +430,18 @@ export default function App() {
           <View className="bg-white rounded-3xl px-5 py-6 shadow-sm border border-zinc-100">
             {/* Cabeçalho */}
             <View className="mb-5">
-              <Text className="text-xs font-semibold tracking-[0.2em] text-emerald-600 mb-1 uppercase">
-                Dimensionamento
-              </Text>
-              <Text className="text-2xl font-semibold text-zinc-900">
-                Diagonal de palitos em madeira
-              </Text>
+              <View className="flex-row justify-between">
+                <View>
+                  <Text className="text-xs font-semibold tracking-[0.2em] text-emerald-600 mb-1 uppercase">
+                    Dimensionamento
+                  </Text>
+                  <Text className="text-[18px] font-semibold text-zinc-900">
+                  Diagonal de palitos em madeira
+                                </Text>
+                </View>
+                <Image source={LogoPontes} contentFit="contain" style={{ width: 50, height: 50}} />
+              </View>
+              
               <Text className="text-sm text-zinc-500 mt-2">
                 Preencha os dados da aste comprimida para verificar a
                 estabilidade segundo a NBR 7190.
