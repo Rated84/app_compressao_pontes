@@ -50,26 +50,37 @@ function pdfErrorMessage(e: unknown): string {
 }
 
 const APP_ICON_MODULE = require("../assets/images/3.png");
+const PDF_LOGO_SIZE = 72;
 
 /** Bloco com ícone do app + título para o cabeçalho do PDF (imagem em base64). */
 async function getPdfBrandingBlockHtml(): Promise<string> {
   let dataUri = "";
   try {
-    const asset = Asset.fromModule(APP_ICON_MODULE);
-    await asset.downloadAsync();
-    const uri = asset.localUri ?? asset.uri;
-    if (uri) {
-      const b64 = await FileSystem.readAsStringAsync(uri, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      dataUri = `data:image/png;base64,${b64}`;
+    const [asset] = await Asset.loadAsync(APP_ICON_MODULE);
+
+    const candidateUris = [asset?.localUri, asset?.uri].filter(
+      (value): value is string => typeof value === "string" && value.length > 0,
+    );
+
+    for (const uri of candidateUris) {
+      try {
+        const b64 = await FileSystem.readAsStringAsync(uri, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        if (b64) {
+          dataUri = `data:image/png;base64,${b64}`;
+          break;
+        }
+      } catch {
+        // Tenta próxima URI (importante para APK release no Android).
+      }
     }
   } catch {
     /* PDF segue só com o texto */
   }
   const img =
     dataUri !== ""
-      ? `<img src="${dataUri}" width="44" height="44" alt="" />`
+      ? `<img src="${dataUri}" width="${PDF_LOGO_SIZE}" height="${PDF_LOGO_SIZE}" alt="" />`
       : "";
   return `<div class="pdf-branding">${img}<span class="pdf-branding-text">Competição de Pontes com Palitos de Picolé</span></div>`;
 }
@@ -476,7 +487,7 @@ export default function App() {
                   keyboardType="numeric"
                   value={comprimentoCm}
                   onChangeText={setComprimentoCm}
-                  placeholder="Ex: 14"
+                  placeholder="Ex: 14.1"
                   placeholderTextColor="#a1a1aa"
                   className="border border-zinc-300 rounded-2xl px-4 py-3 bg-zinc-50 text-zinc-900"
                 />
@@ -494,7 +505,7 @@ export default function App() {
                   keyboardType="numeric"
                   value={cargaKgf}
                   onChangeText={setCargaKgf}
-                  placeholder="Ex: 100"
+                  placeholder="Ex: 100.1"
                   placeholderTextColor="#a1a1aa"
                   className="border border-zinc-300 rounded-2xl px-4 py-3 bg-zinc-50 text-zinc-900"
                 />
